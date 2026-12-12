@@ -19,6 +19,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Genera epg.json
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: python3 build_epg.py epg.json
       - name: Pubblica nel branch "guida" (un solo commit, sostituito ogni volta)
         env:
