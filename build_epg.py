@@ -2,9 +2,12 @@
 """Guida TV leggera per il launcher Orizzonte.
 
 Scarica la guida XMLTV italiana di epgshare01, tiene solo i canali della TV
-(channels.json) e i programmi delle prossime ore, e scrive epg.json:
+(channels.json) e i programmi delle prossime ore, abbina a ogni canale il logo
+di tv-logo/tv-logos e scrive epg.json:
 
-  { "updated": <epoch s>, "ch": { "<chiave canale>": [[inizio, fine, "titolo", "categoria"], ...] } }
+  { "updated": <epoch s>,
+    "ch": { "<chiave canale>": [[inizio, fine, "titolo", "categoria"], ...] },
+    "logoBase": "<url>", "logo": { "<chiave canale>": "<file>.png" } }
 
 La chiave e' il nome del canale normalizzato (vedi norm), la stessa che il
 launcher calcola dal nome che gli da' la TV.
@@ -12,6 +15,7 @@ launcher calcola dal nome che gli da' la TV.
 import calendar
 import gzip
 import io
+import os
 import json
 import re
 import sys
@@ -20,6 +24,8 @@ import urllib.request
 import xml.etree.ElementTree as ET
 
 SRC = 'https://epgshare01.online/epgshare01/epg_ripper_IT1.xml.gz'
+LOGO_API = 'https://api.github.com/repos/tv-logo/tv-logos/contents/countries/italy'
+LOGO_BASE = 'https://raw.githubusercontent.com/tv-logo/tv-logos/main/countries/italy/'
 BEFORE_S = 2 * 3600      # programmi gia' finiti da poco: non servono
 AHEAD_S = 16 * 3600      # quante ore in avanti tenere
 
@@ -36,6 +42,8 @@ ALIAS = {
     'radioitaliatv': 'radioitalia',
     'r101': 'r101tv',
     'supertennis': 'supertennis',
+    'boingplus': 'boingplus',
+    '27twentyseven': 'twentyseven',
 }
 
 
@@ -60,6 +68,42 @@ def xmltv_time(v):
         sign = -1 if off[0] == '-' else 1
         secs -= sign * (int(off[1:3]) * 3600 + int(off[3:5]) * 60)
     return secs
+
+
+def match(tw, table):
+    """Il valore per un canale della TV: per nome intero, alias, o la parte iniziale
+    piu' lunga che la tabella conosce ("Rai 3 TGR Sicilia" -> "Rai 3")."""
+    key = ''.join(tw)
+    hit = table.get(ALIAS.get(key, key)) or table.get(key)
+    if hit:
+        return hit
+    for k in range(len(tw) - 1, 0, -1):
+        part = ''.join(tw[:k])
+        if len(part) >= 3 and part in table:
+            return table[part]
+    return None
+
+
+def logo_index():
+    """Loghi di tv-logo/tv-logos (countries/italy): chiave normalizzata -> nome file."""
+    req = urllib.request.Request(LOGO_API, headers={'User-Agent': 'orizzonte-epg/1.0', 'Accept': 'application/vnd.github+json'})
+    tok = os.environ.get('GH_TOKEN')
+    if tok:
+        req.add_header('Authorization', 'Bearer ' + tok)
+    try:
+        files = json.load(urllib.request.urlopen(req, timeout=60))
+    except Exception as e:  # senza loghi la guida resta utile
+        print('loghi non disponibili:', e)
+        return {}
+    out = {}
+    for f in files:
+        n = f.get('name', '')
+        if not n.endswith('-it.png') or re.search(r'-(hz|white)(-|$)', n[:-7]):
+            continue
+        k = norm(n[:-7].replace('-', ' '))
+        if k and k not in out:
+            out[k] = n
+    return out
 
 
 def main():
@@ -110,28 +154,26 @@ def main():
             if k not in by_key or n > len(progs[by_key[k]]):
                 by_key[k] = cid
 
-    out, missing = {}, []
+    logo_by_key = logo_index()
+    out, logos, missing = {}, {}, []
     for name in tv_names:
         tw = words(name)
         key = ''.join(tw)
-        if not key or key in out:
+        if not key or key in out or key in logos:
             continue
-        cid = by_key.get(ALIAS.get(key, key))
-        if not cid:
-            # "Rai 3 TGR Sicilia" -> "Rai 3": la parte iniziale piu' lunga che la guida conosce
-            for k in range(len(tw) - 1, 0, -1):
-                cid = by_key.get(''.join(tw[:k]))
-                if cid and len(''.join(tw[:k])) >= 3:
-                    break
-                cid = None
+        cid = match(tw, by_key)
         if cid:
             out[key] = sorted(progs[cid])
         else:
             missing.append(name)
+        logo = match(tw, logo_by_key)
+        if logo:
+            logos[key] = logo
 
     with open(out_path, 'w', encoding='utf-8') as f:
-        json.dump({'updated': now, 'ch': out}, f, ensure_ascii=False, separators=(',', ':'))
-    print('canali con guida: %d, senza: %d' % (len(out), len(missing)))
+        json.dump({'updated': now, 'ch': out, 'logoBase': LOGO_BASE, 'logo': logos},
+                  f, ensure_ascii=False, separators=(',', ':'))
+    print('canali con guida: %d, senza: %d, con logo: %d' % (len(out), len(missing), len(logos)))
     if '-v' in sys.argv:
         print('senza guida:', ', '.join(missing))
 
